@@ -1,0 +1,111 @@
+services:
+  postgres:
+    image: postgres:14
+    container_name: cdc_postgres
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=10", "-c", "max_wal_senders=10"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-appuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apppassword}
+      POSTGRES_DB: ${POSTGRES_DB:-appdb}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-appdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.12
+    container_name: cdc_meilisearch
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-masterKey123}
+      MEILI_NO_ANALYTICS: "true"
+    ports:
+      - "${MEILI_PORT:-7700}:7700"
+    volumes:
+      - meili_data:/meili_data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7700/health | grep -q available"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    container_name: cdc_redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+
+  cdc-consumer:
+    build:
+      context: ./cdc-consumer
+    container_name: cdc_consumer
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-appuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apppassword}
+      POSTGRES_DB: ${POSTGRES_DB:-appdb}
+      MEILI_HTTP_ADDR: ${MEILI_HTTP_ADDR:-http://meilisearch:7700}
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-masterKey123}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CDC_PUBLICATION_NAME: ${CDC_PUBLICATION_NAME:-my_publication}
+      CDC_REPLICATION_SLOT: ${CDC_REPLICATION_SLOT:-my_replication_slot}
+      CDC_CHECKPOINT_FILE: ${CDC_CHECKPOINT_FILE:-/app/data/lsn_checkpoint.txt}
+      SEED_PRODUCT_COUNT: ${SEED_PRODUCT_COUNT:-10000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      meilisearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - cdc_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /app/data/consumer_heartbeat.txt"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  api:
+    build:
+      context: ./api
+    container_name: cdc_api
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      MEILI_HTTP_ADDR: ${MEILI_HTTP_ADDR:-http://meilisearch:7700}
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-masterKey123}
+      API_PORT: ${API_PORT:-8000}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      meilisearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${API_PORT:-8000}/health | grep -q ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+volumes:
+  postgres_data:
+  meili_data:
+  cdc_data:

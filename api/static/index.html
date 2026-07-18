@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CDC Search Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131a2a;
+      --border: #26324a;
+      --text: #eef2ff;
+      --muted: #9fb0d1;
+      --accent: #22c55e;
+      --accent2: #38bdf8;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Segoe UI, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 20px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    input, select {
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+    }
+    .filters {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .result {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .result:last-child { border-bottom: 0; }
+    .muted { color: var(--muted); }
+    .live {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      background: #334155;
+      box-shadow: 0 0 0 0 rgba(34,197,94,.7);
+      transition: all .2s ease;
+    }
+    .dot.flash {
+      background: var(--accent);
+      box-shadow: 0 0 0 10px rgba(34,197,94,0);
+      animation: pulse .7s ease-out;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(34,197,94,.7); }
+      100% { box-shadow: 0 0 0 14px rgba(34,197,94,0); }
+    }
+    .feed-item {
+      border-bottom: 1px solid var(--border);
+      padding: 10px 0;
+      font-size: 14px;
+    }
+    .feed-item:last-child { border-bottom: 0; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      margin-right: 8px;
+    }
+    .INSERT { background: rgba(34,197,94,.15); color: #86efac; }
+    .UPDATE { background: rgba(56,189,248,.15); color: #7dd3fc; }
+    .DELETE { background: rgba(239,68,68,.15); color: #fca5a5; }
+
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+      .filters { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1>CDC Search Dashboard</h1>
+        <div class="muted">PostgreSQL logical replication to Meilisearch with live SSE feed</div>
+      </div>
+      <div class="live">
+        <div class="dot" data-testid="live-indicator" id="live-indicator"></div>
+        <span class="muted">Live stream</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="filters">
+          <input data-testid="search-input" id="search-input" placeholder="Search products..." />
+          <select id="category-filter">
+            <option value="">All categories</option>
+          </select>
+          <select id="stock-filter">
+            <option value="">All stock</option>
+            <option value="true">In stock</option>
+            <option value="false">Out of stock</option>
+          </select>
+        </div>
+        <div data-testid="search-results" id="search-results"></div>
+      </div>
+
+      <div class="card">
+        <h3>CDC Activity Feed</h3>
+        <div class="muted" style="margin-bottom: 10px;">Newest events appear first.</div>
+        <div data-testid="cdc-feed" id="cdc-feed"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const searchInput = document.getElementById('search-input');
+    const categoryFilter = document.getElementById('category-filter');
+    const stockFilter = document.getElementById('stock-filter');
+    const searchResults = document.getElementById('search-results');
+    const cdcFeed = document.getElementById('cdc-feed');
+    const liveIndicator = document.getElementById('live-indicator');
+
+    let debounceTimer;
+
+    function flashLive() {
+      liveIndicator.classList.remove('flash');
+      void liveIndicator.offsetWidth;
+      liveIndicator.classList.add('flash');
+    }
+
+    async function loadCategories() {
+      const res = await fetch('/api/categories');
+      const data = await res.json();
+      for (const c of data.categories || []) {
+        const opt = document.createElement('option');
+        opt.value = c;
+        opt.textContent = c;
+        categoryFilter.appendChild(opt);
+      }
+    }
+
+    async function performSearch() {
+      const params = new URLSearchParams();
+      if (searchInput.value.trim()) params.set('q', searchInput.value.trim());
+      if (categoryFilter.value) params.set('category', categoryFilter.value);
+      if (stockFilter.value) params.set('in_stock', stockFilter.value);
+
+      const res = await fetch('/api/search?' + params.toString());
+      const data = await res.json();
+      const hits = data.hits || [];
+
+      searchResults.innerHTML = hits.map(p => `
+        <div class="result">
+          <div style="display:flex;justify-content:space-between;gap:12px;">
+            <strong>${p.name}</strong>
+            <strong>? ${Number(p.price).toFixed(2)}</strong>
+          </div>
+          <div class="muted">${p.category || 'Unknown category'}</div>
+          <div style="margin:6px 0;">${p.description || ''}</div>
+          <div class="muted">ID: ${p.id} | Qty: ${p.quantity} | In stock: ${p.in_stock}</div>
+        </div>
+      `).join('') || '<div class="muted">No results found.</div>';
+    }
+
+    function wireSearch() {
+      [searchInput, categoryFilter, stockFilter].forEach(el => {
+        el.addEventListener('input', () => {
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(performSearch, 300);
+        });
+        el.addEventListener('change', performSearch);
+      });
+    }
+
+    function startSSE() {
+      const source = new EventSource('/api/cdc-stream');
+      source.addEventListener('cdc_event', (event) => {
+        flashLive();
+        const data = JSON.parse(event.data);
+        const item = document.createElement('div');
+        item.className = 'feed-item';
+        item.innerHTML = `
+          <span class="badge ${data.operation}">${data.operation}</span>
+          <strong>${data.table}</strong>
+          <div class="muted">${data.timestamp}</div>
+        `;
+        cdcFeed.prepend(item);
+        while (cdcFeed.children.length > 50) {
+          cdcFeed.removeChild(cdcFeed.lastChild);
+        }
+      });
+    }
+
+    loadCategories().then(performSearch);
+    wireSearch();
+    startSSE();
+  </script>
+</body>
+</html>
