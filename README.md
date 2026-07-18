@@ -1,0 +1,1 @@
+# Change-Data-Capture-CDC-Pipeline-from-PostgreSQL-to-a-Search-Index
